@@ -47,11 +47,27 @@ npm run format
 ## Layout
 
 ```
-src/shared/api.ts     Effect Schemas shared by client and Worker (Gift, requests, responses)
-src/worker/index.ts   Worker routes, auth, CalendarObject Durable Object
-src/client/main.ts    Foldkit Model, Messages, update, Commands, live socket, Subscriptions
-src/client/view.ts    Foldkit view
-src/client/styles.css
+src/shared/api.ts            Effect Schemas shared by client and Worker (Gift, error codes)
+src/worker/index.ts          Worker routes, Access check, CalendarObject Durable Object
+
+src/client/                  Foldkit app (Elm architecture, same split as Foldkit's kanban example)
+  entry.ts                   boots the runtime
+  main.ts                    init, and wires the pieces together
+  model.ts                   Model: session, live connection, saved notice
+  message.ts                 every Message the app can receive
+  update.ts                  how each Message changes the Model and which Commands it starts
+  command.ts                 side effects: HTTP calls, timers, heartbeat
+  subscription.ts            polling while offline, live socket messages, heartbeat, page visibility
+  liveSocket.ts              the WebSocket as a ManagedResource
+  constant.ts                timings (save debounce, retry, reconnect, heartbeat)
+  domain/calendar.ts         days, kids, weekdays, candy days, "today"
+  domain/slot.ts             a gift slot and how local edits merge with pushed updates
+  view/view.ts               page shell: loading, error, or calendar
+  view/header.ts             title, countdown, live indicator, progress
+  view/door.ts               one door: weekday, candy tag, gift inputs
+  view/saveStatus.ts         the Saving… / Saved pill
+  view/status.ts             loading and error screens
+  styles.css
 ```
 
 ## API
