@@ -5,7 +5,7 @@ Gift planner for Kajsa and Linus's advent calendar, December 2026. Odd days are 
 - **Client:** [Foldkit](https://foldkit.dev) (Elm architecture on Effect), built with Vite into `dist/`
 - **Server:** Cloudflare Worker using `effect/http` (`HttpRouter.toWebHandler`)
 - **Storage:** one SQLite-backed Durable Object (`CalendarObject`) holding a row per gift slot. It also pushes changes to every open page over WebSockets.
-- **Auth:** [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/) in front of the Worker. The Worker verifies the Access JWT on every API and WebSocket request.
+- **Auth:** [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/) in front of the Worker. It can optionally verify the Access JWT itself too (see below).
 
 ## Deploy
 
@@ -28,12 +28,11 @@ npm run deploy
 The app has no login of its own. Put it behind Access instead:
 
 1. Zero Trust → Integrations → Identity providers → add **One-time PIN**, so people sign in with an emailed code and don't need a Cloudflare account.
-2. Worker → Domains → enable Cloudflare Access. Edit the policy so it includes the allowed email addresses and allows One-time PIN.
-3. Add two variables to the Worker (Settings → Variables and Secrets). Both values are shown when you enable Access, and in the Access application's settings:
-   - `TEAM_DOMAIN`: `https://<your-team-name>.cloudflareaccess.com`
-   - `POLICY_AUD`: the Access application's AUD tag
+2. Worker → Domains → enable Cloudflare Access. Edit the policy so it includes the allowed email addresses and allows One-time PIN. Make sure Preview URLs are covered too, or turned off, since they reach the same data.
 
-`keep_vars` in `wrangler.jsonc` keeps those dashboard variables when you deploy again. Until both are set, the API answers 500 (`access not configured`) on any non-local hostname, so it fails closed.
+That's all it needs.
+
+**Optional extra check:** set `TEAM_DOMAIN` (`https://<team>.cloudflareaccess.com`) and `POLICY_AUD` (the Access app's AUD tag) as Worker variables. The Worker then also verifies the Access JWT on every request, so a URL that Access doesn't cover can't reach the data. Without them, the Worker trusts Access to have done the sign-in. `keep_vars` in `wrangler.jsonc` keeps dashboard variables when you deploy again.
 
 ## Develop
 

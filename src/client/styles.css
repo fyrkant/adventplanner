@@ -77,7 +77,8 @@ button {
   text-wrap: balance;
 }
 .card-text {
-  margin: 0 0 20px;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
   color: var(--soft);
 }
 

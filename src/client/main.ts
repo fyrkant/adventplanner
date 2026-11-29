@@ -25,6 +25,7 @@ import { modifyFields } from 'foldkit/struct'
 import {
   Gift,
   Gifts,
+  ApiErrorBody,
   GiftsResponse,
   HEARTBEAT_PING,
   Kid,
@@ -69,9 +70,16 @@ export const Slot = Schema.Struct({
 })
 export type Slot = typeof Slot.Type
 
+export const LoadProblem = defineTaggedUnion({
+  Unreachable: {},
+  AccessRejected: { detail: Schema.String },
+  ServerError: { status: Schema.Number },
+})
+export type LoadProblem = typeof LoadProblem.Type
+
 export const Session = defineTaggedUnion({
   Loading: {},
-  LoadFailed: {},
+  LoadFailed: { problem: LoadProblem },
   Ready: { slots: Schema.Array(Slot) },
 })
 export type Session = typeof Session.Type
@@ -115,7 +123,7 @@ export type Model = typeof Model.Type
 export const Message = defineMessageUnion({
   CompletedGetCalendarDay: { calendarDay: CalendarDay },
   SucceededFetchGifts: { gifts: Gifts },
-  FailedFetchGifts: {},
+  FailedFetchGifts: { problem: LoadProblem },
   TickedRefresh: {},
   UpdatedGiftText: { day: Schema.Number, kid: Kid, text: Schema.String },
   ClickedBought: { day: Schema.Number, kid: Kid },
@@ -289,10 +297,12 @@ export const update = (model: Model, message: Message) =>
         }),
       }),
 
-    FailedFetchGifts: () =>
+    FailedFetchGifts: ({ problem }) =>
       Session.match(model.session, {
         Loading: () => ({
-          model: modifyFields(model, { session: () => Session.LoadFailed() }),
+          model: modifyFields(model, {
+            session: () => Session.LoadFailed({ problem }),
+          }),
         }),
         LoadFailed: () => ({ model }),
         Ready: () => ({ model }),
@@ -527,20 +537,45 @@ export const GetCalendarDay = Command.define('GetCalendarDay', {
   ),
 })
 
+const toLoadProblem = (
+  status: number,
+  maybeBody: Option.Option<ApiErrorBody>,
+): LoadProblem =>
+  Option.match(maybeBody, {
+    onNone: () => LoadProblem.ServerError({ status }),
+    onSome: body =>
+      Match.value(body.error).pipe(
+        Match.withReturnType<LoadProblem>(),
+        Match.when('unauthorized', () =>
+          LoadProblem.AccessRejected({ detail: body.detail ?? '' }),
+        ),
+        Match.orElse(() => LoadProblem.ServerError({ status })),
+      ),
+  })
+
 export const FetchGifts = Command.define('FetchGifts', {
   messages: [Message.SucceededFetchGifts, Message.FailedFetchGifts],
   execute: Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
     const response = yield* client.execute(HttpClientRequest.get('/api/gifts'))
     if (response.status !== 200) {
-      return Message.FailedFetchGifts()
+      const maybeBody = Schema.decodeUnknownOption(ApiErrorBody)(
+        yield* response.json.pipe(Effect.orElseSucceed(() => null)),
+      )
+      return Message.FailedFetchGifts({
+        problem: toLoadProblem(response.status, maybeBody),
+      })
     }
     const { gifts } = yield* Schema.decodeUnknownEffect(GiftsResponse)(
       yield* response.json,
     )
     return Message.SucceededFetchGifts({ gifts })
   }).pipe(
-    Effect.catch(() => Effect.succeed(Message.FailedFetchGifts())),
+    Effect.catch(() =>
+      Effect.succeed(
+        Message.FailedFetchGifts({ problem: LoadProblem.Unreachable() }),
+      ),
+    ),
     Effect.provide(Http.layer),
   ),
 })

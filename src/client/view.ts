@@ -7,6 +7,7 @@ import {
   DAYS,
   KIDS,
   LiveConnection,
+  LoadProblem,
   Message,
   type Model,
   SavedNotice,
@@ -22,7 +23,7 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => ({
   title: 'Advent calendar',
   body: Session.match(model.session, {
     Loading: () => statusView('Opening the calendar…', h),
-    LoadFailed: () => loadFailedView(h),
+    LoadFailed: ({ problem }) => loadFailedView(problem, h),
     Ready: ({ slots }) => calendarView(model, slots, h),
   }),
 })
@@ -33,7 +34,22 @@ const statusView = (text: string, h: HtmlBuilder<Message>): Html =>
     [h.p([h.Class('status'), h.Role('status')], [text])],
   )
 
-const loadFailedView = (h: HtmlBuilder<Message>): Html =>
+const loadProblemText = (problem: LoadProblem): ReadonlyArray<string> =>
+  LoadProblem.match(problem, {
+    Unreachable: () => [
+      'Check your connection. If your sign-in has expired, reloading asks you to sign in again.',
+    ],
+    AccessRejected: ({ detail }) => [
+      'The Worker couldn’t verify your Cloudflare Access sign-in.',
+      'Check that POLICY_AUD is the AUD tag of the Access app protecting this Worker, and TEAM_DOMAIN is https://<team>.cloudflareaccess.com.',
+      ...(detail === '' ? [] : [`Details: ${detail}`]),
+    ],
+    ServerError: ({ status }) => [
+      `The server answered with an error (${status}). Try reloading in a moment.`,
+    ],
+  })
+
+const loadFailedView = (problem: LoadProblem, h: HtmlBuilder<Message>): Html =>
   h.div(
     [h.Class('center')],
     [
@@ -42,11 +58,8 @@ const loadFailedView = (h: HtmlBuilder<Message>): Html =>
         [
           h.div([h.Class('card-number'), h.AriaHidden(true)], ['24']),
           h.h1([h.Class('card-title')], ['Couldn’t load the calendar']),
-          h.p(
-            [h.Class('card-text')],
-            [
-              'Check your connection. If your sign-in has expired, reloading asks you to sign in again.',
-            ],
+          ...Array.map(loadProblemText(problem), text =>
+            h.p([h.Class('card-text')], [text]),
           ),
           h.a([h.Href('/'), h.Class('primary')], ['Reload']),
         ],

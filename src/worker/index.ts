@@ -13,6 +13,8 @@ import {
   Gifts,
   GiftsResponse,
   HEARTBEAT_PING,
+  ApiErrorBody,
+  ApiErrorCode,
   HEARTBEAT_PONG,
   LIVE_PATH,
 } from '../shared/api'
@@ -113,8 +115,9 @@ export class CalendarObject extends DurableObject<Cloudflare.Env> {
 
 // ERRORS
 
-class Unauthorized extends Data.TaggedError('Unauthorized') {}
-class AccessNotConfigured extends Data.TaggedError('AccessNotConfigured') {}
+class Unauthorized extends Data.TaggedError('Unauthorized')<{
+  readonly reason: string
+}> {}
 class BadRequest extends Data.TaggedError('BadRequest') {}
 class StorageFailed extends Data.TaggedError('StorageFailed')<{
   readonly cause: unknown
@@ -155,6 +158,14 @@ const CalendarLive = Layer.succeed(Calendar, {
 const hostnameOf = (request: HttpServerRequest.HttpServerRequest) =>
   (request.headers['host'] ?? '').replace(/:\d+$/, '')
 
+const normalizeTeamDomain = (value: string | undefined) => {
+  const trimmed = value?.trim().replace(/\/+$/, '')
+  if (!trimmed) {
+    return undefined
+  }
+  return /^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`
+}
+
 const verifyAccessToken = (
   token: string,
   teamDomain: string,
@@ -167,7 +178,10 @@ const verifyAccessToken = (
         createRemoteJWKSet(new URL('/cdn-cgi/access/certs', teamDomain)),
         { issuer: teamDomain, audience },
       ),
-    catch: () => new Unauthorized(),
+    catch: cause =>
+      new Unauthorized({
+        reason: cause instanceof Error ? cause.message : String(cause),
+      }),
   })
 
 const requireAccess = Effect.gen(function* () {
@@ -175,59 +189,53 @@ const requireAccess = Effect.gen(function* () {
   if (LOCAL_DEV_HOSTNAMES.includes(hostnameOf(request))) {
     return
   }
-  const teamDomain = env.TEAM_DOMAIN?.replace(/\/$/, '')
-  const audience = env.POLICY_AUD
+  const teamDomain = normalizeTeamDomain(env.TEAM_DOMAIN)
+  const audience = env.POLICY_AUD?.trim()
   if (!teamDomain || !audience) {
-    return yield* new AccessNotConfigured()
+    return
   }
   const token = request.headers[ACCESS_JWT_HEADER]
   if (!token) {
-    return yield* new Unauthorized()
+    return yield* new Unauthorized({
+      reason:
+        'No Cf-Access-Jwt-Assertion header. Is Access enabled for this hostname?',
+    })
   }
   yield* verifyAccessToken(token, teamDomain, audience)
 })
 
 // HANDLERS
 
-type ApiError = Unauthorized | AccessNotConfigured | BadRequest | StorageFailed
+type ApiError = Unauthorized | BadRequest | StorageFailed
+
+const apiError = (error: ApiErrorCode, detail?: string): ApiErrorBody =>
+  detail === undefined ? { error } : { error, detail }
 
 const toResponse = <R>(
   handler: Effect.Effect<HttpServerResponse.HttpServerResponse, ApiError, R>,
 ) =>
   handler.pipe(
     Effect.catchTags({
-      Unauthorized: () =>
-        Effect.succeed(
-          HttpServerResponse.jsonUnsafe(
-            { error: 'unauthorized' },
-            { status: 401 },
-          ),
-        ),
-      AccessNotConfigured: () =>
-        Effect.logError(
-          'Set TEAM_DOMAIN and POLICY_AUD to validate Cloudflare Access tokens',
-        ).pipe(
+      Unauthorized: ({ reason }) =>
+        Effect.logWarning('Rejected Cloudflare Access token', reason).pipe(
           Effect.as(
-            HttpServerResponse.jsonUnsafe(
-              { error: 'access not configured' },
-              { status: 500 },
-            ),
+            HttpServerResponse.jsonUnsafe(apiError('unauthorized', reason), {
+              status: 401,
+            }),
           ),
         ),
       BadRequest: () =>
         Effect.succeed(
-          HttpServerResponse.jsonUnsafe(
-            { error: 'bad request' },
-            { status: 400 },
-          ),
+          HttpServerResponse.jsonUnsafe(apiError('bad_request'), {
+            status: 400,
+          }),
         ),
       StorageFailed: error =>
         Effect.logError('Calendar storage failed', error.cause).pipe(
           Effect.as(
-            HttpServerResponse.jsonUnsafe(
-              { error: 'storage failed' },
-              { status: 500 },
-            ),
+            HttpServerResponse.jsonUnsafe(apiError('storage_failed'), {
+              status: 500,
+            }),
           ),
         ),
     }),
@@ -303,10 +311,6 @@ const openLiveConnection = (request: Request) =>
     Effect.catchTags({
       Unauthorized: () =>
         Effect.succeed(new Response('Unauthorized', { status: 401 })),
-      AccessNotConfigured: () =>
-        Effect.succeed(
-          new Response('Cloudflare Access is not configured', { status: 500 }),
-        ),
     }),
   )
 

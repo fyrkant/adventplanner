@@ -28,3 +28,16 @@ export const Gifts = Schema.Array(Gift)
 export type Gifts = typeof Gifts.Type
 
 export const GiftsResponse = Schema.Struct({ gifts: Gifts })
+
+export const ApiErrorCode = Schema.Literals([
+  'unauthorized',
+  'bad_request',
+  'storage_failed',
+])
+export type ApiErrorCode = typeof ApiErrorCode.Type
+
+export const ApiErrorBody = Schema.Struct({
+  error: ApiErrorCode,
+  detail: Schema.optionalKey(Schema.String),
+})
+export type ApiErrorBody = typeof ApiErrorBody.Type
