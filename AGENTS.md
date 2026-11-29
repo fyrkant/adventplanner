@@ -18,3 +18,4 @@ Domain vocabulary, deployment steps, local conventions that differ from Foldkit'
 - Storage is one Durable Object named `advent-2026`. Its SQLite table is created in the constructor.
 - `wrangler deploy` runs `npm run build` first (see `build` in `wrangler.jsonc`), so the Cloudflare Git integration needs no build command.
 - Password comes from the `PASSWORD` secret, falling back to `christmas2026`. It is compared lowercased with whitespace removed.
+- Live updates: `/api/live` is handled before the Effect router (it returns the Durable Object's 101 response untouched). The Durable Object broadcasts `{ gifts }` after every save. On the client, the `LiveSocket` ManagedResource is held while `live` is `Connecting` or `Connected`.

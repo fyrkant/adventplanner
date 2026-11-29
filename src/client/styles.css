@@ -201,6 +201,28 @@ button {
   transition: width 0.4s;
 }
 
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+.live::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+}
+.live--on::before {
+  background: #7dffb2;
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgb(125 255 178 / 0.25);
+}
+
 .main {
   max-width: 1240px;
   margin: auto;

@@ -6,6 +6,7 @@ import {
   CalendarDay,
   DAYS,
   KIDS,
+  LiveConnection,
   LoginState,
   Message,
   type Model,
@@ -122,6 +123,19 @@ const todayNumber = (calendarDay: CalendarDay): Option.Option<number> =>
     BeforeDecember: () => Option.none(),
     Advent: ({ day }) => Option.some(day),
     AfterAdvent: () => Option.none(),
+  })
+
+const liveIndicator = (live: LiveConnection, h: HtmlBuilder<Message>): Html =>
+  LiveConnection.match(live, {
+    Off: () => h.empty,
+    Connecting: () => h.span([h.Class('live live--waiting')], ['Connecting…']),
+    Connected: () =>
+      h.span(
+        [h.Class('live live--on'), h.Title('Changes show up instantly')],
+        ['Live'],
+      ),
+    WaitingToReconnect: () =>
+      h.span([h.Class('live live--waiting')], ['Reconnecting…']),
   })
 
 const saveStatusView = (
@@ -294,6 +308,7 @@ const calendarView = (
             [h.Class('meta')],
             [
               h.span([], [countdownText(model.calendarDay)]),
+              liveIndicator(model.live, h),
               h.div(
                 [h.Class('meter'), h.AriaHidden(true)],
                 [h.i([h.Style({ width: `${(picked / TOTAL_GIFTS) * 100}%` })])],

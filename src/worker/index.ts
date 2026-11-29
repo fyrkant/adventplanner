@@ -11,6 +11,9 @@ import {
   Gift,
   Gifts,
   GiftsResponse,
+  HEARTBEAT_PING,
+  HEARTBEAT_PONG,
+  LIVE_PATH,
   LoginRequest,
   SESSION_COOKIE,
 } from '../shared/api'
@@ -39,6 +42,9 @@ const GiftRow = Schema.Struct({
 
 const decodeRows = Schema.decodeUnknownSync(Schema.Array(GiftRow))
 const decodeGifts = Schema.decodeUnknownSync(Gifts)
+const encodeGiftsMessage = Schema.encodeSync(
+  Schema.fromJsonString(Schema.toCodecJson(GiftsResponse)),
+)
 
 export class CalendarObject extends DurableObject<Cloudflare.Env> {
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
@@ -51,6 +57,23 @@ export class CalendarObject extends DurableObject<Cloudflare.Env> {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (day, kid)
     )`)
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
+    )
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected a WebSocket upgrade', { status: 426 })
+    }
+    const { 0: client, 1: server } = new WebSocketPair()
+    this.ctx.acceptWebSocket(server)
+    server.send(encodeGiftsMessage({ gifts: this.listGifts() }))
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  webSocketClose(socket: WebSocket, code: number, reason: string) {
+    socket.close(code, reason)
   }
 
   listGifts(): Gifts {
@@ -71,7 +94,20 @@ export class CalendarObject extends DurableObject<Cloudflare.Env> {
       gift.bought ? 1 : 0,
       Date.now(),
     )
-    return this.listGifts()
+    const gifts = this.listGifts()
+    this.broadcast(gifts)
+    return gifts
+  }
+
+  private broadcast(gifts: Gifts) {
+    const message = encodeGiftsMessage({ gifts })
+    this.ctx.getWebSockets().forEach(socket => {
+      try {
+        socket.send(message)
+      } catch {
+        socket.close(1011, 'Send failed')
+      }
+    })
   }
 }
 
@@ -260,6 +296,32 @@ const app = HttpRouter.toWebHandler(
   { disableLogger: true },
 )
 
+// LIVE UPDATES
+
+const openLiveConnection = (request: Request) =>
+  Effect.gen(function* () {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected a WebSocket upgrade', { status: 426 })
+    }
+    const origin = request.headers.get('Origin')
+    if (origin !== null && origin !== new URL(request.url).origin) {
+      return new Response('Forbidden', { status: 403 })
+    }
+    yield* requireSession
+    return yield* Effect.promise(() => calendarStub().fetch(request))
+  }).pipe(
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(request),
+    ),
+    Effect.catchTag('Unauthorized', () =>
+      Effect.succeed(new Response('Unauthorized', { status: 401 })),
+    ),
+  )
+
 export default {
-  fetch: request => app.handler(request),
+  fetch: request =>
+    new URL(request.url).pathname === LIVE_PATH
+      ? Effect.runPromise(openLiveConnection(request))
+      : app.handler(request),
 } satisfies ExportedHandler<Cloudflare.Env>

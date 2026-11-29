@@ -1,6 +1,9 @@
 import { Schema } from 'effect'
 
 export const SESSION_COOKIE = 'advent_session'
+export const LIVE_PATH = '/api/live'
+export const HEARTBEAT_PING = 'ping'
+export const HEARTBEAT_PONG = 'pong'
 
 export const Kid = Schema.Literals(['kajsa', 'linus'])
 export type Kid = typeof Kid.Type

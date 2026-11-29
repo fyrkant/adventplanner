@@ -1,11 +1,35 @@
-import { Array, Clock, Duration, Effect, Option, Schema, Stream } from 'effect'
+import {
+  Array,
+  Clock,
+  Duration,
+  Effect,
+  Match,
+  Option,
+  Queue,
+  Schema,
+  Stream,
+} from 'effect'
 import { HttpClient, HttpClientRequest } from 'effect/http'
-import { Command, Http, Runtime, Subscription, type Update } from 'foldkit'
+import {
+  Command,
+  Http,
+  ManagedResource,
+  Runtime,
+  Subscription,
+  type Update,
+} from 'foldkit'
 import { defineMessageUnion } from 'foldkit/message'
 import { defineTaggedUnion } from 'foldkit/schema'
 import { modifyFields } from 'foldkit/struct'
 
-import { Gift, Gifts, GiftsResponse, Kid } from '../shared/api'
+import {
+  Gift,
+  Gifts,
+  GiftsResponse,
+  HEARTBEAT_PING,
+  Kid,
+  LIVE_PATH,
+} from '../shared/api'
 
 // CONSTANT
 
@@ -22,6 +46,9 @@ const SAVE_DELAY = Duration.millis(700)
 const RETRY_DELAY = Duration.seconds(4)
 const SAVED_NOTICE_DURATION = Duration.millis(1500)
 const REFRESH_INTERVAL = Duration.seconds(15)
+const HEARTBEAT_INTERVAL = Duration.seconds(30)
+const LIVE_CONNECT_TIMEOUT = Duration.seconds(5)
+const MAX_RECONNECT_DELAY_SECONDS = 30
 
 // MODEL
 
@@ -72,8 +99,20 @@ export const SavedNotice = defineTaggedUnion({
 })
 export type SavedNotice = typeof SavedNotice.Type
 
+export const LiveSocket = ManagedResource.tag<WebSocket>()('LiveSocket')
+type LiveSocketService = ManagedResource.ServiceOf<typeof LiveSocket>
+
+export const LiveConnection = defineTaggedUnion({
+  Off: {},
+  Connecting: { attempt: Schema.Number },
+  Connected: {},
+  WaitingToReconnect: { attempt: Schema.Number },
+})
+export type LiveConnection = typeof LiveConnection.Type
+
 export const Model = Schema.Struct({
   session: Session,
+  live: LiveConnection,
   calendarDay: CalendarDay,
   savedNotice: SavedNotice,
   saveCount: Schema.Number,
@@ -122,6 +161,15 @@ export const Message = defineMessageUnion({
     revision: Schema.Number,
   },
   CompletedWaitBeforeHidingSavedNotice: { generation: Schema.Number },
+  ConnectedLiveSocket: {},
+  FailedConnectLiveSocket: {},
+  DisconnectedLiveSocket: {},
+  ReleasedLiveSocket: {},
+  ReceivedLiveGifts: { gifts: Gifts },
+  CompletedWaitBeforeReconnect: { attempt: Schema.Number },
+  TickedHeartbeat: {},
+  CompletedSendHeartbeat: {},
+  UpdatedPageVisibility: { isVisible: Schema.Boolean },
 })
 export type Message = typeof Message.Type
 
@@ -194,11 +242,28 @@ const toGift = (slot: Slot): Gift => ({
 const loggedOut = (login: LoginState): Session =>
   Session.LoggedOut({ passwordInput: '', login })
 
+const signOut = (model: Model): Model =>
+  modifyFields(model, {
+    session: () => loggedOut(LoginState.Idle()),
+    live: () => LiveConnection.Off(),
+  })
+
+const signIn = (model: Model, gifts: Gifts): Model =>
+  modifyFields(model, {
+    session: () => Session.LoggedIn({ slots: slotsFromGifts(gifts) }),
+    live: live =>
+      live._tag === 'Off' ? LiveConnection.Connecting({ attempt: 0 }) : live,
+  })
+
+const reconnectDelay = (attempt: number) =>
+  Duration.seconds(Math.min(MAX_RECONNECT_DELAY_SECONDS, 2 ** attempt))
+
 // INIT
 
 export const init: Runtime.ApplicationInit<Model, Message> = () => ({
   model: {
     session: Session.Loading(),
+    live: LiveConnection.Off(),
     calendarDay: CalendarDay.Unknown(),
     savedNotice: SavedNotice.Hidden(),
     saveCount: 0,
@@ -208,7 +273,7 @@ export const init: Runtime.ApplicationInit<Model, Message> = () => ({
 
 // UPDATE
 
-type UpdateReturn = Update.Return<Model, Message>
+type UpdateReturn = Update.Return<Model, Message, LiveSocketService>
 
 const withSlots = (
   model: Model,
@@ -224,6 +289,21 @@ const withSlots = (
 const setSlots = (model: Model, slots: ReadonlyArray<Slot>): Model =>
   modifyFields(model, { session: () => Session.LoggedIn({ slots }) })
 
+const scheduleReconnect = (model: Model): UpdateReturn =>
+  LiveConnection.match(model.live, {
+    Off: () => ({ model }),
+    WaitingToReconnect: () => ({ model }),
+    Connecting: ({ attempt }) => waitToReconnect(model, attempt + 1),
+    Connected: () => waitToReconnect(model, 1),
+  })
+
+const waitToReconnect = (model: Model, attempt: number): UpdateReturn => ({
+  model: modifyFields(model, {
+    live: () => LiveConnection.WaitingToReconnect({ attempt }),
+  }),
+  commands: [WaitBeforeReconnect({ attempt })],
+})
+
 export const update = (model: Model, message: Message) =>
   Message.match<UpdateReturn>(message, {
     CompletedGetCalendarDay: ({ calendarDay }) => ({
@@ -232,9 +312,9 @@ export const update = (model: Model, message: Message) =>
 
     SucceededFetchGifts: ({ gifts }) =>
       Session.match(model.session, {
-        Loading: () => ({ model: setSlots(model, slotsFromGifts(gifts)) }),
-        LoadFailed: () => ({ model: setSlots(model, slotsFromGifts(gifts)) }),
-        LoggedOut: () => ({ model: setSlots(model, slotsFromGifts(gifts)) }),
+        Loading: () => ({ model: signIn(model, gifts) }),
+        LoadFailed: () => ({ model: signIn(model, gifts) }),
+        LoggedOut: () => ({ model: signIn(model, gifts) }),
         LoggedIn: ({ slots }) => ({
           model: setSlots(model, mergeRemoteGifts(slots, gifts)),
         }),
@@ -242,11 +322,7 @@ export const update = (model: Model, message: Message) =>
 
     FailedFetchGifts: ({ reason }) => {
       if (reason === 'Unauthorized') {
-        return {
-          model: modifyFields(model, {
-            session: () => loggedOut(LoginState.Idle()),
-          }),
-        }
+        return { model: signOut(model) }
       }
       return Session.match(model.session, {
         Loading: () => ({
@@ -324,11 +400,7 @@ export const update = (model: Model, message: Message) =>
 
     ClickedLogOut: () => ({ model, commands: [LogOut()] }),
 
-    CompletedLogOut: () => ({
-      model: modifyFields(model, {
-        session: () => loggedOut(LoginState.Idle()),
-      }),
-    }),
+    CompletedLogOut: () => ({ model: signOut(model) }),
 
     UpdatedGiftText: ({ day, kid, text }) =>
       withSlots(model, slots =>
@@ -421,11 +493,7 @@ export const update = (model: Model, message: Message) =>
 
     FailedSaveGift: ({ day, kid, revision, reason }) => {
       if (reason === 'Unauthorized') {
-        return {
-          model: modifyFields(model, {
-            session: () => loggedOut(LoginState.Idle()),
-          }),
-        }
+        return { model: signOut(model) }
       }
       return withSlots(model, slots =>
         Option.match(
@@ -468,6 +536,58 @@ export const update = (model: Model, message: Message) =>
           },
         ),
       ),
+
+    ConnectedLiveSocket: () => ({
+      model: modifyFields(model, {
+        live: live =>
+          live._tag === 'Connecting' ? LiveConnection.Connected() : live,
+      }),
+    }),
+
+    FailedConnectLiveSocket: () => scheduleReconnect(model),
+
+    DisconnectedLiveSocket: () => scheduleReconnect(model),
+
+    ReleasedLiveSocket: () => ({ model }),
+
+    ReceivedLiveGifts: ({ gifts }) =>
+      withSlots(model, slots => ({
+        model: setSlots(model, mergeRemoteGifts(slots, gifts)),
+      })),
+
+    CompletedWaitBeforeReconnect: ({ attempt }) =>
+      LiveConnection.match(model.live, {
+        Off: () => ({ model }),
+        Connecting: () => ({ model }),
+        Connected: () => ({ model }),
+        WaitingToReconnect: waiting =>
+          waiting.attempt === attempt
+            ? {
+                model: modifyFields(model, {
+                  live: () => LiveConnection.Connecting({ attempt }),
+                }),
+              }
+            : { model },
+      }),
+
+    TickedHeartbeat: () => ({ model, commands: [SendHeartbeat()] }),
+
+    CompletedSendHeartbeat: () => ({ model }),
+
+    UpdatedPageVisibility: ({ isVisible }) => {
+      if (!isVisible || model.session._tag !== 'LoggedIn') {
+        return { model }
+      }
+      return {
+        model: modifyFields(model, {
+          live: live =>
+            live._tag === 'WaitingToReconnect'
+              ? LiveConnection.Connecting({ attempt: live.attempt })
+              : live,
+        }),
+        commands: [FetchGifts()],
+      }
+    },
 
     CompletedWaitBeforeHidingSavedNotice: ({ generation }) =>
       SavedNotice.match(model.savedNotice, {
@@ -638,10 +758,202 @@ export const WaitBeforeHidingSavedNotice = Command.define(
   },
 )
 
+export const WaitBeforeReconnect = Command.define('WaitBeforeReconnect', {
+  args: { attempt: Schema.Number },
+  messages: [Message.CompletedWaitBeforeReconnect],
+  execute: ({ attempt }) =>
+    Effect.sleep(reconnectDelay(attempt)).pipe(
+      Effect.as(Message.CompletedWaitBeforeReconnect({ attempt })),
+    ),
+})
+
+export const SendHeartbeat = Command.define('SendHeartbeat', {
+  messages: [Message.CompletedSendHeartbeat],
+  execute: LiveSocket.get.pipe(
+    Effect.flatMap(socket =>
+      Effect.try({
+        try: () => socket.send(HEARTBEAT_PING),
+        catch: () => 'Failed to send heartbeat',
+      }),
+    ),
+    Effect.ignore,
+    Effect.as(Message.CompletedSendHeartbeat()),
+  ),
+})
+
+// MANAGED RESOURCE
+
+const liveUrl = () => {
+  const url = new URL(LIVE_PATH, window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.toString()
+}
+
+export const managedResources = ManagedResource.make<Model, Message>()(
+  entry => ({
+    liveSocket: entry(Schema.Option(Schema.Null), {
+      resource: LiveSocket,
+      modelToMaybeRequirements: model =>
+        Match.value(model.live).pipe(
+          Match.tag('Connecting', () => Option.some(null)),
+          Match.tag('Connected', () => Option.some(null)),
+          Match.orElse(() => Option.none()),
+        ),
+      acquire: () =>
+        Effect.callback<WebSocket, Error>(resume => {
+          const socket = new WebSocket(liveUrl())
+          const handleOpen = () => {
+            socket.removeEventListener('error', handleError)
+            resume(Effect.succeed(socket))
+          }
+          const handleError = () => {
+            socket.removeEventListener('open', handleOpen)
+            resume(Effect.fail(new Error('Failed to open live connection')))
+          }
+          socket.addEventListener('open', handleOpen)
+          socket.addEventListener('error', handleError)
+          return Effect.sync(() => {
+            socket.removeEventListener('open', handleOpen)
+            socket.removeEventListener('error', handleError)
+            if (socket.readyState === WebSocket.CONNECTING) {
+              socket.close()
+            }
+          })
+        }).pipe(
+          Effect.timeout(LIVE_CONNECT_TIMEOUT),
+          Effect.catchTag('TimeoutError', () =>
+            Effect.fail(new Error('Live connection timed out')),
+          ),
+        ),
+      release: socket => Effect.sync(() => socket.close()),
+      onAcquired: () => Message.ConnectedLiveSocket(),
+      onReleased: () => Message.ReleasedLiveSocket(),
+      onAcquireError: () => Message.FailedConnectLiveSocket(),
+    }),
+  }),
+)
+
 // SUBSCRIPTION
 
-export const subscriptions = Subscription.make<Model, Message>()(entry => ({
-  refresh: entry(
+const decodeGiftsMessage = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.toCodecJson(GiftsResponse)),
+)
+
+const streamLiveSocketMessages = (socket: WebSocket) =>
+  Stream.callback<
+    | typeof Message.ReceivedLiveGifts.Type
+    | typeof Message.DisconnectedLiveSocket.Type
+  >(queue =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const handleMessage = (event: MessageEvent) => {
+          Option.match(decodeGiftsMessage(event.data), {
+            onNone: () => undefined,
+            onSome: ({ gifts }) =>
+              Queue.offerUnsafe(queue, Message.ReceivedLiveGifts({ gifts })),
+          })
+        }
+        const handleClose = () => {
+          Queue.offerUnsafe(queue, Message.DisconnectedLiveSocket())
+          Queue.endUnsafe(queue)
+        }
+        socket.addEventListener('message', handleMessage)
+        socket.addEventListener('close', handleClose)
+        return { handleMessage, handleClose }
+      }),
+      ({ handleMessage, handleClose }) =>
+        Effect.sync(() => {
+          socket.removeEventListener('message', handleMessage)
+          socket.removeEventListener('close', handleClose)
+        }),
+    ).pipe(Effect.flatMap(() => Effect.never)),
+  )
+
+const streamPageVisibility = Stream.callback<
+  typeof Message.UpdatedPageVisibility.Type
+>(queue =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const handleVisibilityChange = () => {
+        Queue.offerUnsafe(
+          queue,
+          Message.UpdatedPageVisibility({
+            isVisible: document.visibilityState === 'visible',
+          }),
+        )
+      }
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+      return handleVisibilityChange
+    }),
+    handleVisibilityChange =>
+      Effect.sync(() =>
+        document.removeEventListener(
+          'visibilitychange',
+          handleVisibilityChange,
+        ),
+      ),
+  ).pipe(Effect.flatMap(() => Effect.never)),
+)
+
+export const subscriptions = Subscription.make<
+  Model,
+  Message,
+  LiveSocketService
+>()(entry => ({
+  refreshWhileOffline: entry(
+    { shouldPoll: Schema.Boolean },
+    {
+      modelToDependencies: model => ({
+        shouldPoll:
+          model.session._tag === 'LoggedIn' && model.live._tag !== 'Connected',
+      }),
+      dependenciesToStream: ({ shouldPoll }) =>
+        Stream.when(
+          Stream.tick(REFRESH_INTERVAL).pipe(
+            Stream.drop(1),
+            Stream.map(() => Message.TickedRefresh()),
+          ),
+          Effect.sync(() => shouldPoll),
+        ),
+    },
+  ),
+  liveGifts: entry(
+    { isConnected: Schema.Boolean },
+    {
+      modelToDependencies: model => ({
+        isConnected: model.live._tag === 'Connected',
+      }),
+      dependenciesToStream: ({ isConnected }) =>
+        Stream.when(
+          Stream.unwrap(
+            LiveSocket.get.pipe(
+              Effect.map(streamLiveSocketMessages),
+              Effect.catchTag('ResourceNotAvailable', () =>
+                Effect.succeed(Stream.empty),
+              ),
+            ),
+          ),
+          Effect.sync(() => isConnected),
+        ),
+    },
+  ),
+  heartbeat: entry(
+    { isConnected: Schema.Boolean },
+    {
+      modelToDependencies: model => ({
+        isConnected: model.live._tag === 'Connected',
+      }),
+      dependenciesToStream: ({ isConnected }) =>
+        Stream.when(
+          Stream.tick(HEARTBEAT_INTERVAL).pipe(
+            Stream.drop(1),
+            Stream.map(() => Message.TickedHeartbeat()),
+          ),
+          Effect.sync(() => isConnected),
+        ),
+    },
+  ),
+  pageVisibility: entry(
     { isLoggedIn: Schema.Boolean },
     {
       modelToDependencies: model => ({
@@ -649,10 +961,7 @@ export const subscriptions = Subscription.make<Model, Message>()(entry => ({
       }),
       dependenciesToStream: ({ isLoggedIn }) =>
         Stream.when(
-          Stream.tick(REFRESH_INTERVAL).pipe(
-            Stream.drop(1),
-            Stream.map(() => Message.TickedRefresh()),
-          ),
+          streamPageVisibility,
           Effect.sync(() => isLoggedIn),
         ),
     },
