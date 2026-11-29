@@ -6,6 +6,7 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from 'effect/http'
+import { createRemoteJWKSet, jwtVerify } from 'jose'
 
 import {
   Gift,
@@ -14,22 +15,21 @@ import {
   HEARTBEAT_PING,
   HEARTBEAT_PONG,
   LIVE_PATH,
-  LoginRequest,
-  SESSION_COOKIE,
 } from '../shared/api'
 
 declare global {
   namespace Cloudflare {
     interface Env {
       CALENDAR: DurableObjectNamespace<CalendarObject>
-      PASSWORD?: string
+      TEAM_DOMAIN?: string
+      POLICY_AUD?: string
     }
   }
 }
 
-const DEFAULT_PASSWORD = 'christmas2026'
 const CALENDAR_NAME = 'advent-2026'
-const SESSION_MAX_AGE_DAYS = 90
+const ACCESS_JWT_HEADER = 'cf-access-jwt-assertion'
+const LOCAL_DEV_HOSTNAMES = ['localhost', '127.0.0.1']
 
 // DURABLE OBJECT
 
@@ -114,6 +114,7 @@ export class CalendarObject extends DurableObject<Cloudflare.Env> {
 // ERRORS
 
 class Unauthorized extends Data.TaggedError('Unauthorized') {}
+class AccessNotConfigured extends Data.TaggedError('AccessNotConfigured') {}
 class BadRequest extends Data.TaggedError('BadRequest') {}
 class StorageFailed extends Data.TaggedError('StorageFailed')<{
   readonly cause: unknown
@@ -151,43 +152,44 @@ const CalendarLive = Layer.succeed(Calendar, {
 
 // AUTH
 
-const normalizePassword = (password: string) =>
-  password.toLowerCase().replace(/\s+/g, '')
+const hostnameOf = (request: HttpServerRequest.HttpServerRequest) =>
+  (request.headers['host'] ?? '').replace(/:\d+$/, '')
 
-const expectedPassword = () =>
-  normalizePassword(env.PASSWORD || DEFAULT_PASSWORD)
+const verifyAccessToken = (
+  token: string,
+  teamDomain: string,
+  audience: string,
+) =>
+  Effect.tryPromise({
+    try: () =>
+      jwtVerify(
+        token,
+        createRemoteJWKSet(new URL('/cdn-cgi/access/certs', teamDomain)),
+        { issuer: teamDomain, audience },
+      ),
+    catch: () => new Unauthorized(),
+  })
 
-const sessionToken = Effect.promise(() =>
-  crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(`advent-session:${expectedPassword()}`),
-  ),
-).pipe(
-  Effect.map(hash =>
-    [...new Uint8Array(hash)]
-      .map(byte => byte.toString(16).padStart(2, '0'))
-      .join(''),
-  ),
-)
-
-const requireSession = Effect.gen(function* () {
+const requireAccess = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest
-  const token = yield* sessionToken
-  if (request.cookies[SESSION_COOKIE] !== token) {
+  if (LOCAL_DEV_HOSTNAMES.includes(hostnameOf(request))) {
+    return
+  }
+  const teamDomain = env.TEAM_DOMAIN?.replace(/\/$/, '')
+  const audience = env.POLICY_AUD
+  if (!teamDomain || !audience) {
+    return yield* new AccessNotConfigured()
+  }
+  const token = request.headers[ACCESS_JWT_HEADER]
+  if (!token) {
     return yield* new Unauthorized()
   }
+  yield* verifyAccessToken(token, teamDomain, audience)
 })
-
-const sessionCookieOptions = {
-  path: '/',
-  httpOnly: true,
-  secure: true,
-  sameSite: 'lax',
-} as const
 
 // HANDLERS
 
-type ApiError = Unauthorized | BadRequest | StorageFailed
+type ApiError = Unauthorized | AccessNotConfigured | BadRequest | StorageFailed
 
 const toResponse = <R>(
   handler: Effect.Effect<HttpServerResponse.HttpServerResponse, ApiError, R>,
@@ -199,6 +201,17 @@ const toResponse = <R>(
           HttpServerResponse.jsonUnsafe(
             { error: 'unauthorized' },
             { status: 401 },
+          ),
+        ),
+      AccessNotConfigured: () =>
+        Effect.logError(
+          'Set TEAM_DOMAIN and POLICY_AUD to validate Cloudflare Access tokens',
+        ).pipe(
+          Effect.as(
+            HttpServerResponse.jsonUnsafe(
+              { error: 'access not configured' },
+              { status: 500 },
+            ),
           ),
         ),
       BadRequest: () =>
@@ -220,33 +233,8 @@ const toResponse = <R>(
     }),
   )
 
-const login = Effect.gen(function* () {
-  const { password } = yield* HttpServerRequest.schemaBodyJson(
-    LoginRequest,
-  ).pipe(Effect.mapError(() => new BadRequest()))
-  if (normalizePassword(password) !== expectedPassword()) {
-    return yield* new Unauthorized()
-  }
-  const token = yield* sessionToken
-  return HttpServerResponse.empty({ status: 204 }).pipe(
-    HttpServerResponse.setCookieUnsafe(SESSION_COOKIE, token, {
-      ...sessionCookieOptions,
-      maxAge: `${SESSION_MAX_AGE_DAYS} days`,
-    }),
-  )
-})
-
-const logout = Effect.succeed(
-  HttpServerResponse.empty({ status: 204 }).pipe(
-    HttpServerResponse.setCookieUnsafe(SESSION_COOKIE, '', {
-      ...sessionCookieOptions,
-      maxAge: 0,
-    }),
-  ),
-)
-
 const listGifts = Effect.gen(function* () {
-  yield* requireSession
+  yield* requireAccess
   const calendar = yield* Calendar
   const gifts = yield* calendar.list
   return yield* HttpServerResponse.schemaJson(GiftsResponse)({ gifts }).pipe(
@@ -255,7 +243,7 @@ const listGifts = Effect.gen(function* () {
 })
 
 const saveGift = Effect.gen(function* () {
-  yield* requireSession
+  yield* requireAccess
   const gift = yield* HttpServerRequest.schemaBodyJson(Gift).pipe(
     Effect.mapError(() => new BadRequest()),
   )
@@ -269,8 +257,6 @@ const saveGift = Effect.gen(function* () {
 // APP
 
 const Routes = Layer.mergeAll(
-  HttpRouter.add('POST', '/api/login', toResponse(login)),
-  HttpRouter.add('POST', '/api/logout', logout),
   HttpRouter.add(
     'GET',
     '/api/gifts',
@@ -307,16 +293,21 @@ const openLiveConnection = (request: Request) =>
     if (origin !== null && origin !== new URL(request.url).origin) {
       return new Response('Forbidden', { status: 403 })
     }
-    yield* requireSession
+    yield* requireAccess
     return yield* Effect.promise(() => calendarStub().fetch(request))
   }).pipe(
     Effect.provideService(
       HttpServerRequest.HttpServerRequest,
       HttpServerRequest.fromWeb(request),
     ),
-    Effect.catchTag('Unauthorized', () =>
-      Effect.succeed(new Response('Unauthorized', { status: 401 })),
-    ),
+    Effect.catchTags({
+      Unauthorized: () =>
+        Effect.succeed(new Response('Unauthorized', { status: 401 })),
+      AccessNotConfigured: () =>
+        Effect.succeed(
+          new Response('Cloudflare Access is not configured', { status: 500 }),
+        ),
+    }),
   )
 
 export default {

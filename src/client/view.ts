@@ -7,7 +7,6 @@ import {
   DAYS,
   KIDS,
   LiveConnection,
-  LoginState,
   Message,
   type Model,
   SavedNotice,
@@ -24,8 +23,7 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => ({
   body: Session.match(model.session, {
     Loading: () => statusView('Opening the calendar…', h),
     LoadFailed: () => loadFailedView(h),
-    LoggedOut: ({ passwordInput, login }) => loginView(passwordInput, login, h),
-    LoggedIn: ({ slots }) => calendarView(model, slots, h),
+    Ready: ({ slots }) => calendarView(model, slots, h),
   }),
 })
 
@@ -43,64 +41,14 @@ const loadFailedView = (h: HtmlBuilder<Message>): Html =>
         [h.Class('card')],
         [
           h.div([h.Class('card-number'), h.AriaHidden(true)], ['24']),
-          h.h1([h.Class('card-title')], ['Couldn’t reach the calendar']),
-          h.p([h.Class('card-text')], ['Check your connection and try again.']),
-          h.button(
+          h.h1([h.Class('card-title')], ['Couldn’t load the calendar']),
+          h.p(
+            [h.Class('card-text')],
             [
-              h.Type('button'),
-              h.Class('primary'),
-              h.OnClick(Message.ClickedRetryLoad()),
+              'Check your connection. If your sign-in has expired, reloading asks you to sign in again.',
             ],
-            ['Try again'],
           ),
-        ],
-      ),
-    ],
-  )
-
-const loginError = (login: LoginState, h: HtmlBuilder<Message>): Html =>
-  LoginState.match(login, {
-    Idle: () => h.empty,
-    Submitting: () => h.empty,
-    WrongPassword: () =>
-      h.p([h.Class('error'), h.Role('alert')], ['Wrong password, try again.']),
-    Unreachable: () =>
-      h.p(
-        [h.Class('error'), h.Role('alert')],
-        ['Couldn’t reach the server, try again.'],
-      ),
-  })
-
-const loginView = (
-  passwordInput: string,
-  login: LoginState,
-  h: HtmlBuilder<Message>,
-): Html =>
-  h.div(
-    [h.Class('center')],
-    [
-      h.form(
-        [h.Class('card'), h.OnSubmit(Message.SubmittedLogin())],
-        [
-          h.div([h.Class('card-number'), h.AriaHidden(true)], ['24']),
-          h.h1([h.Class('card-title')], ['Advent calendar']),
-          h.p([h.Class('card-text')], ['Kajsa & Linus · December 2026']),
-          h.label([h.For('password'), h.Class('field-label')], ['Password']),
-          h.input([
-            h.Id('password'),
-            h.Type('password'),
-            h.Class('field'),
-            h.Value(passwordInput),
-            h.Autocomplete('current-password'),
-            h.Autofocus(true),
-            h.Required(true),
-            h.OnInput(value => Message.UpdatedPasswordInput({ value })),
-          ]),
-          h.button(
-            [h.Type('submit'), h.Class('primary')],
-            [login._tag === 'Submitting' ? 'Opening…' : 'Open calendar'],
-          ),
-          loginError(login, h),
+          h.a([h.Href('/'), h.Class('primary')], ['Reload']),
         ],
       ),
     ],
@@ -284,20 +232,7 @@ const calendarView = (
       h.header(
         [h.Class('header')],
         [
-          h.div(
-            [h.Class('header-row')],
-            [
-              h.h1([h.Class('title')], ['Advent calendar']),
-              h.button(
-                [
-                  h.Type('button'),
-                  h.Class('log-out'),
-                  h.OnClick(Message.ClickedLogOut()),
-                ],
-                ['Log out'],
-              ),
-            ],
-          ),
+          h.h1([h.Class('title')], ['Advent calendar']),
           h.p(
             [h.Class('subtitle')],
             [

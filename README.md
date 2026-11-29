@@ -5,7 +5,7 @@ Gift planner for Kajsa and Linus's advent calendar, December 2026. Odd days are 
 - **Client:** [Foldkit](https://foldkit.dev) (Elm architecture on Effect), built with Vite into `dist/`
 - **Server:** Cloudflare Worker using `effect/http` (`HttpRouter.toWebHandler`)
 - **Storage:** one SQLite-backed Durable Object (`CalendarObject`) holding a row per gift slot. It also pushes changes to every open page over WebSockets.
-- **Auth:** one shared password. Case and spaces are ignored, so "Christmas 2026" and "christmas2026" both work. A successful login sets an HttpOnly session cookie that lasts 90 days.
+- **Auth:** [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/) in front of the Worker. The Worker verifies the Access JWT on every API and WebSocket request.
 
 ## Deploy
 
@@ -23,21 +23,24 @@ npx wrangler login
 npm run deploy
 ```
 
-### Changing the password
+### Cloudflare Access
 
-The default password is `christmas2026`. This repo is public, so anyone reading the code can see that default. To use another password, set a secret. This works from the dashboard (Worker → Settings → Variables and Secrets) or from the CLI:
+The app has no login of its own. Put it behind Access instead:
 
-```sh
-npx wrangler secret put PASSWORD
-```
+1. Zero Trust → Integrations → Identity providers → add **One-time PIN**, so people sign in with an emailed code and don't need a Cloudflare account.
+2. Worker → Domains → enable Cloudflare Access. Edit the policy so it includes the allowed email addresses and allows One-time PIN.
+3. Add two variables to the Worker (Settings → Variables and Secrets). Both values are shown when you enable Access, and in the Access application's settings:
+   - `TEAM_DOMAIN`: `https://<your-team-name>.cloudflareaccess.com`
+   - `POLICY_AUD`: the Access application's AUD tag
 
-Changing it signs everyone out.
+`keep_vars` in `wrangler.jsonc` keeps those dashboard variables when you deploy again. Until both are set, the API answers 500 (`access not configured`) on any non-local hostname, so it fails closed.
 
 ## Develop
 
 ```sh
 npm install
 npm run dev        # builds the client, then serves Worker + assets + Durable Object on :8787
+                   # requests to localhost / 127.0.0.1 skip the Access check
 npm run typecheck
 npm run format
 ```
@@ -54,13 +57,11 @@ src/client/styles.css
 
 ## API
 
-| Method | Path          | Body                         | Notes                           |
-| ------ | ------------- | ---------------------------- | ------------------------------- |
-| POST   | `/api/login`  | `{ password }`               | 204 + cookie, or 401            |
-| POST   | `/api/logout` |                              | Clears the cookie               |
-| GET    | `/api/gifts`  |                              | `{ gifts: Gift[] }`             |
-| PUT    | `/api/gifts`  | `{ day, kid, text, bought }` | Odd days 1–23, text ≤ 200 chars |
-| GET    | `/api/live`   | WebSocket upgrade            | Needs the session cookie        |
+| Method | Path         | Body                         | Notes                           |
+| ------ | ------------ | ---------------------------- | ------------------------------- |
+| GET    | `/api/gifts` |                              | `{ gifts: Gift[] }`             |
+| PUT    | `/api/gifts` | `{ day, kid, text, bought }` | Odd days 1–23, text ≤ 200 chars |
+| GET    | `/api/live`  | WebSocket upgrade            | Access JWT + same-origin check  |
 
 ## Live updates
 

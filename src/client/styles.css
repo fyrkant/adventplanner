@@ -35,7 +35,7 @@ button {
   cursor: pointer;
 }
 
-/* Login, loading and error screens */
+/* Loading and error screens */
 
 .center {
   min-height: 100vh;
@@ -81,15 +81,6 @@ button {
   color: var(--soft);
 }
 
-.field-label {
-  display: block;
-  text-align: left;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--soft);
-  margin-bottom: 4px;
-}
-
 .field {
   width: 100%;
   height: 44px;
@@ -120,16 +111,13 @@ button {
   background: var(--button);
   color: #fff;
   font-weight: 700;
+  display: grid;
+  place-items: center;
+  text-decoration: none;
 }
 .primary:focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: 2px;
-}
-
-.error {
-  margin: 12px 0 0;
-  color: var(--red);
-  font-weight: 700;
 }
 
 /* Calendar */
@@ -140,12 +128,6 @@ button {
   padding: clamp(24px, 4vw, 48px) max(5vw, 16px) 8px;
   color: #fff;
 }
-.header-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-}
 .title {
   font:
     600 clamp(32px, 6vw, 48px)/1.05 Fredoka,
@@ -153,22 +135,6 @@ button {
     sans-serif;
   margin: 0 0 6px;
   text-wrap: balance;
-}
-.log-out {
-  flex: none;
-  min-height: 44px;
-  padding: 0 4px;
-  border: 0;
-  background: none;
-  color: #fff;
-  opacity: 0.85;
-  font-size: 14px;
-  font-weight: 700;
-}
-.log-out:focus-visible {
-  outline: 3px solid #fff;
-  outline-offset: 2px;
-  border-radius: 6px;
 }
 .subtitle {
   margin: 0;

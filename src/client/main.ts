@@ -69,19 +69,10 @@ export const Slot = Schema.Struct({
 })
 export type Slot = typeof Slot.Type
 
-export const LoginState = defineTaggedUnion({
-  Idle: {},
-  Submitting: {},
-  WrongPassword: {},
-  Unreachable: {},
-})
-export type LoginState = typeof LoginState.Type
-
 export const Session = defineTaggedUnion({
   Loading: {},
   LoadFailed: {},
-  LoggedOut: { passwordInput: Schema.String, login: LoginState },
-  LoggedIn: { slots: Schema.Array(Slot) },
+  Ready: { slots: Schema.Array(Slot) },
 })
 export type Session = typeof Session.Type
 
@@ -121,21 +112,11 @@ export type Model = typeof Model.Type
 
 // MESSAGE
 
-const FetchFailure = Schema.Literals(['Unauthorized', 'Unreachable'])
-const LoginFailure = Schema.Literals(['WrongPassword', 'Unreachable'])
-
 export const Message = defineMessageUnion({
   CompletedGetCalendarDay: { calendarDay: CalendarDay },
   SucceededFetchGifts: { gifts: Gifts },
-  FailedFetchGifts: { reason: FetchFailure },
+  FailedFetchGifts: {},
   TickedRefresh: {},
-  ClickedRetryLoad: {},
-  UpdatedPasswordInput: { value: Schema.String },
-  SubmittedLogin: {},
-  SucceededLogin: {},
-  FailedLogin: { reason: LoginFailure },
-  ClickedLogOut: {},
-  CompletedLogOut: {},
   UpdatedGiftText: { day: Schema.Number, kid: Kid, text: Schema.String },
   ClickedBought: { day: Schema.Number, kid: Kid },
   CompletedWaitBeforeSave: {
@@ -153,7 +134,6 @@ export const Message = defineMessageUnion({
     day: Schema.Number,
     kid: Kid,
     revision: Schema.Number,
-    reason: FetchFailure,
   },
   CompletedWaitBeforeRetrySave: {
     day: Schema.Number,
@@ -239,18 +219,9 @@ const toGift = (slot: Slot): Gift => ({
   bought: slot.bought,
 })
 
-const loggedOut = (login: LoginState): Session =>
-  Session.LoggedOut({ passwordInput: '', login })
-
-const signOut = (model: Model): Model =>
+const loadCalendar = (model: Model, gifts: Gifts): Model =>
   modifyFields(model, {
-    session: () => loggedOut(LoginState.Idle()),
-    live: () => LiveConnection.Off(),
-  })
-
-const signIn = (model: Model, gifts: Gifts): Model =>
-  modifyFields(model, {
-    session: () => Session.LoggedIn({ slots: slotsFromGifts(gifts) }),
+    session: () => Session.Ready({ slots: slotsFromGifts(gifts) }),
     live: live =>
       live._tag === 'Off' ? LiveConnection.Connecting({ attempt: 0 }) : live,
   })
@@ -282,12 +253,11 @@ const withSlots = (
   Session.match(model.session, {
     Loading: () => ({ model }),
     LoadFailed: () => ({ model }),
-    LoggedOut: () => ({ model }),
-    LoggedIn: ({ slots }) => toUpdate(slots),
+    Ready: ({ slots }) => toUpdate(slots),
   })
 
 const setSlots = (model: Model, slots: ReadonlyArray<Slot>): Model =>
-  modifyFields(model, { session: () => Session.LoggedIn({ slots }) })
+  modifyFields(model, { session: () => Session.Ready({ slots }) })
 
 const scheduleReconnect = (model: Model): UpdateReturn =>
   LiveConnection.match(model.live, {
@@ -312,95 +282,23 @@ export const update = (model: Model, message: Message) =>
 
     SucceededFetchGifts: ({ gifts }) =>
       Session.match(model.session, {
-        Loading: () => ({ model: signIn(model, gifts) }),
-        LoadFailed: () => ({ model: signIn(model, gifts) }),
-        LoggedOut: () => ({ model: signIn(model, gifts) }),
-        LoggedIn: ({ slots }) => ({
+        Loading: () => ({ model: loadCalendar(model, gifts) }),
+        LoadFailed: () => ({ model: loadCalendar(model, gifts) }),
+        Ready: ({ slots }) => ({
           model: setSlots(model, mergeRemoteGifts(slots, gifts)),
         }),
       }),
 
-    FailedFetchGifts: ({ reason }) => {
-      if (reason === 'Unauthorized') {
-        return { model: signOut(model) }
-      }
-      return Session.match(model.session, {
+    FailedFetchGifts: () =>
+      Session.match(model.session, {
         Loading: () => ({
           model: modifyFields(model, { session: () => Session.LoadFailed() }),
         }),
         LoadFailed: () => ({ model }),
-        LoggedOut: () => ({
-          model: modifyFields(model, { session: () => Session.LoadFailed() }),
-        }),
-        LoggedIn: () => ({ model }),
-      })
-    },
+        Ready: () => ({ model }),
+      }),
 
     TickedRefresh: () => ({ model, commands: [FetchGifts()] }),
-
-    ClickedRetryLoad: () => ({
-      model: modifyFields(model, { session: () => Session.Loading() }),
-      commands: [FetchGifts()],
-    }),
-
-    UpdatedPasswordInput: ({ value }) =>
-      Session.match(model.session, {
-        Loading: () => ({ model }),
-        LoadFailed: () => ({ model }),
-        LoggedIn: () => ({ model }),
-        LoggedOut: ({ login }) => ({
-          model: modifyFields(model, {
-            session: () => Session.LoggedOut({ passwordInput: value, login }),
-          }),
-        }),
-      }),
-
-    SubmittedLogin: () =>
-      Session.match(model.session, {
-        Loading: () => ({ model }),
-        LoadFailed: () => ({ model }),
-        LoggedIn: () => ({ model }),
-        LoggedOut: ({ passwordInput, login }) => {
-          if (login._tag === 'Submitting') {
-            return { model }
-          }
-          return {
-            model: modifyFields(model, {
-              session: () =>
-                Session.LoggedOut({
-                  passwordInput,
-                  login: LoginState.Submitting(),
-                }),
-            }),
-            commands: [LogIn({ password: passwordInput })],
-          }
-        },
-      }),
-
-    SucceededLogin: () => ({ model, commands: [FetchGifts()] }),
-
-    FailedLogin: ({ reason }) =>
-      Session.match(model.session, {
-        Loading: () => ({ model }),
-        LoadFailed: () => ({ model }),
-        LoggedIn: () => ({ model }),
-        LoggedOut: ({ passwordInput }) => ({
-          model: modifyFields(model, {
-            session: () =>
-              Session.LoggedOut({
-                passwordInput: reason === 'WrongPassword' ? '' : passwordInput,
-                login:
-                  reason === 'WrongPassword'
-                    ? LoginState.WrongPassword()
-                    : LoginState.Unreachable(),
-              }),
-          }),
-        }),
-      }),
-
-    ClickedLogOut: () => ({ model, commands: [LogOut()] }),
-
-    CompletedLogOut: () => ({ model: signOut(model) }),
 
     UpdatedGiftText: ({ day, kid, text }) =>
       withSlots(model, slots =>
@@ -491,10 +389,7 @@ export const update = (model: Model, message: Message) =>
         }
       }),
 
-    FailedSaveGift: ({ day, kid, revision, reason }) => {
-      if (reason === 'Unauthorized') {
-        return { model: signOut(model) }
-      }
+    FailedSaveGift: ({ day, kid, revision }) => {
       return withSlots(model, slots =>
         Option.match(
           Option.filter(
@@ -575,7 +470,7 @@ export const update = (model: Model, message: Message) =>
     CompletedSendHeartbeat: () => ({ model }),
 
     UpdatedPageVisibility: ({ isVisible }) => {
-      if (!isVisible || model.session._tag !== 'LoggedIn') {
+      if (!isVisible || model.session._tag !== 'Ready') {
         return { model }
       }
       return {
@@ -637,58 +532,15 @@ export const FetchGifts = Command.define('FetchGifts', {
   execute: Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
     const response = yield* client.execute(HttpClientRequest.get('/api/gifts'))
-    if (response.status === 401) {
-      return Message.FailedFetchGifts({ reason: 'Unauthorized' })
-    }
     if (response.status !== 200) {
-      return Message.FailedFetchGifts({ reason: 'Unreachable' })
+      return Message.FailedFetchGifts()
     }
     const { gifts } = yield* Schema.decodeUnknownEffect(GiftsResponse)(
       yield* response.json,
     )
     return Message.SucceededFetchGifts({ gifts })
   }).pipe(
-    Effect.catch(() =>
-      Effect.succeed(Message.FailedFetchGifts({ reason: 'Unreachable' })),
-    ),
-    Effect.provide(Http.layer),
-  ),
-})
-
-export const LogIn = Command.define('LogIn', {
-  args: { password: Schema.String },
-  messages: [Message.SucceededLogin, Message.FailedLogin],
-  execute: ({ password }) =>
-    Effect.gen(function* () {
-      const client = yield* HttpClient.HttpClient
-      const response = yield* client.execute(
-        HttpClientRequest.post('/api/login').pipe(
-          HttpClientRequest.bodyJsonUnsafe({ password }),
-        ),
-      )
-      if (response.status === 204) {
-        return Message.SucceededLogin()
-      }
-      if (response.status === 401) {
-        return Message.FailedLogin({ reason: 'WrongPassword' })
-      }
-      return Message.FailedLogin({ reason: 'Unreachable' })
-    }).pipe(
-      Effect.catch(() =>
-        Effect.succeed(Message.FailedLogin({ reason: 'Unreachable' })),
-      ),
-      Effect.provide(Http.layer),
-    ),
-})
-
-export const LogOut = Command.define('LogOut', {
-  messages: [Message.CompletedLogOut],
-  execute: Effect.gen(function* () {
-    const client = yield* HttpClient.HttpClient
-    yield* client.execute(HttpClientRequest.post('/api/logout'))
-    return Message.CompletedLogOut()
-  }).pipe(
-    Effect.catch(() => Effect.succeed(Message.CompletedLogOut())),
+    Effect.catch(() => Effect.succeed(Message.FailedFetchGifts())),
     Effect.provide(Http.layer),
   ),
 })
@@ -706,8 +558,8 @@ export const SaveGift = Command.define('SaveGift', {
   args: { gift: Gift, revision: Schema.Number },
   messages: [Message.SucceededSaveGift, Message.FailedSaveGift],
   execute: ({ gift, revision }) => {
-    const failed = (reason: typeof FetchFailure.Type) =>
-      Message.FailedSaveGift({ day: gift.day, kid: gift.kid, revision, reason })
+    const failed = () =>
+      Message.FailedSaveGift({ day: gift.day, kid: gift.kid, revision })
     return Effect.gen(function* () {
       const client = yield* HttpClient.HttpClient
       const response = yield* client.execute(
@@ -715,11 +567,8 @@ export const SaveGift = Command.define('SaveGift', {
           HttpClientRequest.bodyJsonUnsafe(gift),
         ),
       )
-      if (response.status === 401) {
-        return failed('Unauthorized')
-      }
       if (response.status !== 200) {
-        return failed('Unreachable')
+        return failed()
       }
       const { gifts } = yield* Schema.decodeUnknownEffect(GiftsResponse)(
         yield* response.json,
@@ -731,7 +580,7 @@ export const SaveGift = Command.define('SaveGift', {
         gifts,
       })
     }).pipe(
-      Effect.catch(() => Effect.succeed(failed('Unreachable'))),
+      Effect.catch(() => Effect.succeed(failed())),
       Effect.provide(Http.layer),
     )
   },
@@ -905,7 +754,7 @@ export const subscriptions = Subscription.make<
     {
       modelToDependencies: model => ({
         shouldPoll:
-          model.session._tag === 'LoggedIn' && model.live._tag !== 'Connected',
+          model.session._tag === 'Ready' && model.live._tag !== 'Connected',
       }),
       dependenciesToStream: ({ shouldPoll }) =>
         Stream.when(
@@ -954,15 +803,15 @@ export const subscriptions = Subscription.make<
     },
   ),
   pageVisibility: entry(
-    { isLoggedIn: Schema.Boolean },
+    { isReady: Schema.Boolean },
     {
       modelToDependencies: model => ({
-        isLoggedIn: model.session._tag === 'LoggedIn',
+        isReady: model.session._tag === 'Ready',
       }),
-      dependenciesToStream: ({ isLoggedIn }) =>
+      dependenciesToStream: ({ isReady }) =>
         Stream.when(
           streamPageVisibility,
-          Effect.sync(() => isLoggedIn),
+          Effect.sync(() => isReady),
         ),
     },
   ),

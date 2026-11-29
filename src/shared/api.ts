@@ -1,6 +1,5 @@
 import { Schema } from 'effect'
 
-export const SESSION_COOKIE = 'advent_session'
 export const LIVE_PATH = '/api/live'
 export const HEARTBEAT_PING = 'ping'
 export const HEARTBEAT_PONG = 'pong'
@@ -29,5 +28,3 @@ export const Gifts = Schema.Array(Gift)
 export type Gifts = typeof Gifts.Type
 
 export const GiftsResponse = Schema.Struct({ gifts: Gifts })
-
-export const LoginRequest = Schema.Struct({ password: Schema.String })

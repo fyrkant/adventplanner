@@ -4,6 +4,7 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
+  "keep_vars": true,
   "build": { "command": "npm run build", "watch_dir": "src/client" },
   "assets": {
     "directory": "./dist",
