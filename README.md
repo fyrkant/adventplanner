@@ -62,6 +62,7 @@ src/client/                  Foldkit app (Elm architecture, same split as Foldki
   constant.ts                timings (save debounce, retry, reconnect, heartbeat)
   domain/calendar.ts         days, kids, weekdays, candy days, "today"
   domain/slot.ts             a gift slot and how local edits merge with pushed updates
+  domain/grandparents.ts     the grandparents' list for the even days (read-only, edit here)
   view/view.ts               page shell: loading, error, or calendar
   view/header.ts             title, countdown, live indicator, progress
   view/door.ts               one door: weekday, candy tag, gift inputs

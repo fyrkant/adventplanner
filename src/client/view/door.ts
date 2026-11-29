@@ -3,9 +3,11 @@ import type { Html, HtmlBuilder } from 'foldkit/html'
 
 import type { Kid } from '../../shared/api'
 import {
+  GrandparentsGift,
   KIDS,
   type Slot,
   findSlot,
+  grandparentsGiftOn,
   isCandyDay,
   isGrandparentsDay,
   weekdayName,
@@ -40,6 +42,24 @@ const doorHeader = (
     ],
   )
 }
+
+const grandparentsGiftView = (
+  gift: GrandparentsGift,
+  h: HtmlBuilder<Message>,
+): Html =>
+  GrandparentsGift.match(gift, {
+    ForBoth: ({ text }) => h.p([h.Class('gp-gift')], [text]),
+    PerKid: ({ gifts }) =>
+      h.div(
+        [h.Class('gp-gifts')],
+        Array.map(KIDS, ({ id, name }) =>
+          h.p(
+            [h.Class('gp-gift')],
+            [h.span([h.Class('gp-gift-kid')], [name]), gifts[id]],
+          ),
+        ),
+      ),
+  })
 
 const giftSlotView = (
   slot: Slot,
@@ -113,6 +133,10 @@ export const doorView = (
       [
         doorHeader(day, isToday, h),
         h.p([h.Class('grandparents')], ['GRANDPARENTS RESPONSIBILITY']),
+        Option.match(grandparentsGiftOn(day), {
+          onNone: () => h.empty,
+          onSome: gift => grandparentsGiftView(gift, h),
+        }),
       ],
     )
   }

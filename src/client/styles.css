@@ -266,12 +266,31 @@ button {
   flex-direction: column;
 }
 .grandparents {
-  margin: auto 0;
-  padding: 10px 0 4px;
+  margin: 4px 0 6px;
   font:
-    600 17px/1.25 Fredoka,
+    600 14px/1.25 Fredoka,
     sans-serif;
   color: var(--red);
+}
+.gp-gifts {
+  display: grid;
+  gap: 4px;
+}
+.gp-gift {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.gp-gift-kid {
+  flex: none;
+  width: 3.4em;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--soft);
 }
 
 .slot + .slot {
@@ -375,9 +394,7 @@ button {
     margin: 0;
   }
   .grandparents {
-    margin: 0;
-    padding: 0;
-    font-size: 15px;
+    margin: 2px 0 4px;
   }
 }
 

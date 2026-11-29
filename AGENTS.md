@@ -12,7 +12,7 @@ subtree_prompted: false
 
 Domain vocabulary, deployment steps, local conventions that differ from Foldkit's defaults: write them here.
 
-- Kids are `kajsa` and `linus` (see `Kid` in `src/shared/api.ts`). Gift days are the odd days 1–23; even days belong to the grandparents and hold no data.
+- Kids are `kajsa` and `linus` (see `Kid` in `src/shared/api.ts`). Gift days are the odd days 1–23 and are stored in the Durable Object. Even days belong to the grandparents. Their list is static, read-only data in `src/client/domain/grandparents.ts`; change it there.
 - Shared Schemas live in `src/shared/api.ts` and are used by both the Foldkit client and the Worker. Change them there, not in either side.
 - The Worker uses `effect/http` and is built once at module scope (`HttpRouter.toWebHandler`). Bindings come from `cloudflare:workers` `env`.
 - Storage is one Durable Object named `advent-2026`. Its SQLite table is created in the constructor.
