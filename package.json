@@ -1,0 +1,27 @@
+{
+  "name": "adventplanner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:client": "vite",
+    "build": "vite build",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.worker.json",
+    "format": "oxfmt"
+  },
+  "dependencies": {
+    "@effect/platform-browser": "~4.1.0",
+    "effect": "~4.1.0",
+    "foldkit": "^0.171.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@foldkit/vite-plugin": "^0.29.1",
+    "oxfmt": "^0.80.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "wrangler": "^4.169.0"
+  }
+}

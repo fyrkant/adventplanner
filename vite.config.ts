@@ -1,0 +1,14 @@
+import { defineConfig } from 'vite'
+
+import { foldkit } from '@foldkit/vite-plugin'
+
+export default defineConfig({
+  plugins: [foldkit()],
+  optimizeDeps: {
+    entries: ['src/client/entry.ts'],
+  },
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+  },
+})
