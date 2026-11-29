@@ -42,6 +42,24 @@ export const KIDS: ReadonlyArray<{ readonly id: Kid; readonly name: string }> =
 export const DAYS = Array.makeBy(24, index => index + 1)
 export const GIFT_DAYS = Array.filter(DAYS, day => day % 2 === 1)
 export const TOTAL_GIFTS = GIFT_DAYS.length * KIDS.length
+export const CALENDAR_YEAR = 2026
+const DECEMBER = 11
+const WEDNESDAY = 3
+const SATURDAY = 6
+const CANDY_WEEKDAYS: ReadonlyArray<number> = [WEDNESDAY, SATURDAY]
+
+const weekdayFormat = new Intl.DateTimeFormat('en', {
+  weekday: 'long',
+  timeZone: 'UTC',
+})
+const decemberDate = (day: number) =>
+  new Date(Date.UTC(CALENDAR_YEAR, DECEMBER, day))
+
+export const weekdayName = (day: number) =>
+  weekdayFormat.format(decemberDate(day))
+
+export const isCandyDay = (day: number) =>
+  Array.contains(CANDY_WEEKDAYS, decemberDate(day).getUTCDay())
 
 const SAVE_DELAY = Duration.millis(700)
 const RETRY_DELAY = Duration.seconds(4)

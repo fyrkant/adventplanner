@@ -222,6 +222,25 @@ button {
   gap: 10px;
   margin-bottom: 6px;
 }
+.door-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.door-weekday {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--soft);
+}
+.candy {
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+  font-size: 12px;
+  font-weight: 700;
+}
 .door-number {
   font:
     600 40px/1 Fredoka,
@@ -350,9 +369,7 @@ button {
 
 @media (max-width: 600px) {
   .door--grandparents {
-    flex-direction: row;
-    align-items: center;
-    gap: 14px;
+    gap: 4px;
   }
   .door--grandparents .door-top {
     margin: 0;

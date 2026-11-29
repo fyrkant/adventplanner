@@ -15,6 +15,8 @@ import {
   type Slot,
   TOTAL_GIFTS,
   findSlot,
+  isCandyDay,
+  weekdayName,
 } from './main'
 
 // VIEW
@@ -136,11 +138,18 @@ const doorHeader = (
     [h.Class('door-top')],
     [
       h.span([h.Class('door-number')], [String(day)]),
-      Array.match(tags, {
-        onEmpty: () => h.empty,
-        onNonEmpty: nonEmpty =>
-          h.span([h.Class('door-tag')], [nonEmpty.join(' · ')]),
-      }),
+      h.span(
+        [h.Class('door-meta')],
+        [
+          h.span([h.Class('door-weekday')], [weekdayName(day)]),
+          isCandyDay(day) ? h.span([h.Class('candy')], ['Candy']) : h.empty,
+          Array.match(tags, {
+            onEmpty: () => h.empty,
+            onNonEmpty: nonEmpty =>
+              h.span([h.Class('door-tag')], [nonEmpty.join(' · ')]),
+          }),
+        ],
+      ),
     ],
   )
 }
